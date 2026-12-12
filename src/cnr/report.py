@@ -1,8 +1,8 @@
 """Batch summary.
 
 Eleven fixed keys in the finished form: what was taken, what was refused and
-why, how many towers the batch covers, the three counters, the busiest towers
-and a version.  The text form is the same document with sorted keys.
+why, how many towers the batch covers, the three question counters, the busiest
+towers and a version.  The text form is the same document with sorted keys.
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ import json
 def _busiest(index):
     counts = {}
     for record in index["records"]:
+        if record["state"] != "smashed":
+            continue
         key = record["tower"]
         counts[key] = counts.get(key, 0) + 1
     return sorted(counts, key=lambda key: (-counts[key], key))[:3]
@@ -23,17 +25,18 @@ def build(state):
     stats = state["stats"]
     store = state["memo"].stats()
     index = state["index"]
+    accepted = int(stats.get("accepted", 0))
     return {
-        "accepted": int(stats.get("accepted", 0)),
+        "accepted": accepted,
         "rejected": int(stats.get("rejected", 0)),
         "reject_reasons": dict(sorted(stats.get("reject_reasons", {}).items())),
-        "records": int(stats.get("accepted", 0)),
+        "records": accepted,
         "towers": len(index["keys"]),
         "requests": int(stats.get("requests", 0)),
+        "served": int(stats.get("served", 0)),
         "memo_hits": int(store["hits"]),
         "memo_misses": int(store["misses"]),
         "top_towers": _busiest(index),
-        "elapsed_ms": round(__import__("time").time() % 1000.0, 6),
         "version": "1",
     }
 

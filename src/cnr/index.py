@@ -1,9 +1,9 @@
 """Guard table over admitted readings.
 
 A question starts at one tower, so the table keeps that tower's units and,
-under each unit, the reading ids in arrival order.  The packed form keeps one
-flat list per reading: id, tower slot, unit, slot, span and state slot.  The
-unit lists are rebuilt from that list, so nothing is written twice.
+under each unit, the smashed count and deepest span ready to read.  The packed
+form keeps one flat array per reading: tower slot, unit slot, slot, span and
+state slot.  Units and towers are interned once, so nothing is written twice.
 """
 
 from __future__ import annotations
@@ -12,25 +12,42 @@ import json
 
 from . import STATES, Tally
 
-_MAGIC = "CG1"
+_MAGIC = "CG2"
+
+
+def _aggregate(records):
+    """Per tower, per unit: smashed count and deepest smashed span."""
+    units = {}
+    groups = {}
+    for record in records:
+        tower = record["tower"]
+        unit = record["unit"]
+        slot = units.setdefault(tower, {}).setdefault(
+            unit, {"smashed": 0, "deepest": 0}
+        )
+        groups.setdefault(tower, {}).setdefault(unit, []).append(record["id"])
+        if record["state"] == "smashed":
+            slot["smashed"] += 1
+            if record["span"] > slot["deepest"]:
+                slot["deepest"] = record["span"]
+    return units, groups
 
 
 def build(records, tally=None):
     """Group admitted readings by tower, then by unit."""
     tally = Tally() if tally is None else tally
-    groups = {}
+    records = list(records)
     for record in records:
         tally.charge(1)
-        slots = groups.setdefault(record["tower"], {})
-        ids = slots.setdefault(record["unit"], [])
-        if not ids:
-            ids.append(record["id"])
-        tally.charge(2)
+    units, groups = _aggregate(records)
+    for tower_units in units.values():
+        tally.charge(len(tower_units))
     return {
-        "records": list(records),
+        "records": records,
         "by_id": {record["id"]: record for record in records},
         "groups": groups,
-        "keys": sorted(groups),
+        "units": units,
+        "keys": sorted(units),
     }
 
 
@@ -39,29 +56,24 @@ def serialize(index, tally=None):
     tally = Tally() if tally is None else tally
     names = index["keys"]
     place = {name: position for position, name in enumerate(names)}
+    unit_names = sorted(
+        {record["unit"] for record in index["records"]}
+    )
+    unit_place = {name: position for position, name in enumerate(unit_names)}
     rows = []
     for record in index["records"]:
         tally.charge(1)
         rows.append(
-            {
-                "id": record["id"],
-                "tower": place[record["tower"]],
-                "unit": record["unit"],
-                "slot": record["slot"],
-                "span": record["span"],
-                "state": STATES.index(record["state"]),
-            }
+            [
+                place[record["tower"]],
+                unit_place[record["unit"]],
+                record["slot"],
+                record["span"],
+                STATES.index(record["state"]),
+            ]
         )
-    payload = {
-        "m": _MAGIC,
-        "k": names,
-        "r": rows,
-        "g": {
-            name: {unit: list(ids) for unit, ids in sorted(index["groups"][name].items())}
-            for name in names
-        },
-    }
-    return json.dumps(payload, sort_keys=True, indent=1).encode("utf-8")
+    payload = {"m": _MAGIC, "k": names, "u": unit_names, "r": rows}
+    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
 def deserialize(data):
@@ -70,21 +82,15 @@ def deserialize(data):
     if payload.get("m") != _MAGIC:
         raise ValueError("unknown table payload")
     names = list(payload["k"])
+    unit_names = list(payload["u"])
     records = []
-    groups = {}
     for packed in payload["r"]:
-        rid = packed["id"]
-        tower_slot = packed["tower"]
-        unit = packed["unit"]
-        slot = packed["slot"]
-        span = packed["span"]
-        state_slot = packed["state"]
-        tower = names[tower_slot]
+        tower_slot, unit_slot, slot, span, state_slot = packed
         records.append(
             {
-                "id": int(rid),
-                "tower": tower,
-                "unit": unit,
+                "id": len(records),
+                "tower": names[tower_slot],
+                "unit": unit_names[unit_slot],
                 "slot": int(slot),
                 "cookie": "",
                 "span": int(span),
@@ -92,10 +98,11 @@ def deserialize(data):
                 "state": STATES[state_slot],
             }
         )
-        groups.setdefault(tower, {}).setdefault(unit, []).append(int(rid))
+    units, groups = _aggregate(records)
     return {
         "records": records,
         "by_id": {record["id"]: record for record in records},
         "groups": groups,
-        "keys": sorted(groups),
+        "units": units,
+        "keys": sorted(units),
     }

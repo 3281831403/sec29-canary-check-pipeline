@@ -41,7 +41,7 @@ def read(lines, tally=None):
         refused[code] = refused.get(code, 0) + 1
 
     for line in lines:
-        tally.charge(2)
+        tally.charge(1)
         parts = line.strip().split(":")
         if len(parts) != 6:
             refuse("bad_shape")
@@ -49,6 +49,9 @@ def read(lines, tally=None):
         tower, unit, slot_text, cookie, span_text, claim = parts
         if not _TOWER.match(tower):
             refuse("bad_tower")
+            continue
+        if not _UNIT.match(unit):
+            refuse("bad_unit")
             continue
         if not _DEC.match(slot_text):
             refuse("bad_slot")
@@ -70,8 +73,9 @@ def read(lines, tally=None):
         if claim not in CLAIMS:
             refuse("bad_claim")
             continue
-        state = claim
-        tally.charge(3)
+        # The claim is advisory: the word decides whether the frame was smashed.
+        state = "intact" if cookie == honest(tower, unit, slot) else "smashed"
+        tally.charge(2)
         records.append(
             {
                 "id": len(records),
